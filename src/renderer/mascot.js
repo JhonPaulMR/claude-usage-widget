@@ -6,13 +6,21 @@ const COLORS = window.mascot.MASCOT_COLORS;
 const flip = window.mascot.mirrorFrame;
 const closeEyes = window.mascot.blinkFrame;
 const lookAt = window.mascot.gazeFrame;
+const resolvePose = window.mascot.resolvePoseSprite || ((pose, emo) => {
+  if (pose === 'hop') return 'feliz';
+  if (pose === 'talk') return 'falando';
+  if (pose === 'walk') return emo === 'morto' ? 'morto' : 'andando';
+  if (pose === 'drag') return POSES.segurando ? 'segurando' : 'caindo';
+  if (pose === 'air') return 'caindo';
+  return POSES[emo] ? emo : 'neutro';
+});
 
 const actor = document.getElementById('actor');
 const squash = document.getElementById('squash');
 const bubble = document.getElementById('bubble');
 const ctx = document.getElementById('sprite').getContext('2d');
 
-let state = { pose: 'idle', fast: false, dir: 1, emotion: 'feliz', speech: null, summary: '', room: null, theme: 'dark' };
+let state = { pose: 'idle', fast: false, dir: 1, emotion: 'feliz', color: null, scale: 1, speech: null, speechClickable: false, summary: '', room: null, theme: 'dark' };
 let gaze = { x: 0, y: 0 }; // para onde os olhos apontam (o mouse, quando está perto)
 let frameIndex = 0;
 let frameTimer = null;
@@ -20,8 +28,32 @@ let blinking = false;
 let hovering = false;
 let hoverTimer = null;
 
-const FRAME_MS = { andando: 120, 'andando-rapido': 70, falando: 240 };
-const BLINKERS = ['neutro', 'andando', 'falando', 'preocupado', 'confuso'];
+const FRAME_MS = {
+  andando: 120,
+  andando_neutro: 120,
+  andando_feliz: 110,
+  andando_cansado: 170,
+  andando_preocupado: 95,
+  andando_confuso: 135,
+  'andando-rapido': 70,
+  segurando: 220,
+  segurando_neutro: 220,
+  segurando_feliz: 190,
+  segurando_cansado: 280,
+  segurando_preocupado: 160,
+  segurando_confuso: 220,
+  segurando_morto: 340,
+  caindo_feliz: 160,
+  caindo_preocupado: 130,
+  caindo_confuso: 160,
+  falando: 240,
+  tonto: 220,
+};
+const BLINKERS = [
+  'neutro', 'preocupado', 'confuso', 'falando',
+  'andando', 'andando_neutro', 'andando_preocupado', 'andando_confuso',
+  'segurando', 'segurando_neutro', 'segurando_preocupado', 'segurando_confuso',
+];
 const GAZERS = ['neutro', 'feliz', 'cansado', 'preocupado', 'confuso', 'falando'];
 const hp = document.getElementById('hp');
 const hpSession = document.getElementById('hpSession');
@@ -29,13 +61,24 @@ const hpWeekly = document.getElementById('hpWeekly');
 
 // Qual desenho e qual animação usar agora.
 function look() {
-  if (state.emotion === 'morto') return { sprite: 'morto', anim: state.pose === 'drag' ? 'a-drag' : 'a-morto' };
-  if (state.pose === 'drag') return { sprite: 'caindo', anim: 'a-drag' };
-  if (state.pose === 'hop') return { sprite: 'feliz', anim: 'a-hop' }; // comemorando o reset
-  if (state.pose === 'air') return { sprite: 'caindo', anim: 'a-air' };
-  if (state.pose === 'walk') return { sprite: 'andando', anim: state.fast ? 'a-run' : 'a-walk', pace: state.fast ? 'andando-rapido' : 'andando' };
-  if (state.pose === 'talk') return { sprite: 'falando', anim: 'a-talk' };
-  return { sprite: state.emotion, anim: `a-${state.emotion}` };
+  const emo = POSES[state.emotion] ? state.emotion : 'neutro';
+  const sprite = resolvePose(state.pose, emo);
+  if (state.pose === 'drag') return { sprite, anim: `a-drag a-drag-${emo}` };
+  if (emo === 'morto') {
+    if (state.pose === 'air') return { sprite, anim: 'a-air a-air-morto' };
+    return { sprite, anim: 'a-morto' };
+  }
+  if (state.pose === 'hop') return { sprite, anim: 'a-hop' }; // comemorando o reset
+  if (state.pose === 'air') return { sprite, anim: `a-air a-air-${emo}` };
+  if (state.pose === 'walk') {
+    return {
+      sprite,
+      anim: state.fast ? `a-run a-run-${emo}` : `a-walk a-walk-${emo}`,
+      pace: state.fast ? 'andando-rapido' : sprite,
+    };
+  }
+  if (state.pose === 'talk') return { sprite, anim: 'a-talk' };
+  return { sprite, anim: `a-${emo}` };
 }
 
 function draw() {
@@ -45,12 +88,15 @@ function draw() {
   if (blinking) frame = closeEyes(frame); // piscar: o olho fecha, sem sumir
   if (state.dir < 0) frame = flip(frame);
   if ((state.pose === 'idle' || state.pose === 'talk') && GAZERS.includes(sprite)) frame = lookAt(frame, gaze.x, gaze.y);
+  const bodyColor = state.color || COLORS.o;
   ctx.clearRect(0, 0, 16, 15);
   frame.forEach((row, y) => {
     for (let x = 0; x < row.length; x++) {
       const ch = row[x];
       if (ch === '.') continue;
-      ctx.fillStyle = ch === 'w' && state.theme === 'light' ? COLORS.k : COLORS[ch];
+      if (ch === 'o') ctx.fillStyle = bodyColor;
+      else if (ch === 'w' && state.theme === 'light') ctx.fillStyle = COLORS.k;
+      else ctx.fillStyle = COLORS[ch] || bodyColor;
       ctx.fillRect(x, y, 1, 1);
     }
   });
@@ -70,17 +116,26 @@ function apply(next) {
   const now = look();
   document.body.dataset.theme = state.theme || 'dark';
 
-  if (now.anim !== before.anim || !actor.classList.contains(now.anim)) actor.className = `actor ${now.anim}`;
+  const scale = Number.isFinite(state.scale) && state.scale > 0 ? state.scale : 1;
+  actor.style.setProperty('--scale', String(scale));
+  document.body.style.setProperty('--scale', String(scale));
+
+  const targetClass = `actor ${now.anim}`;
+  if (actor.className !== targetClass) actor.className = targetClass;
   const pace = (l) => l.pace || l.sprite;
   if (pace(now) !== pace(before)) {
     if (now.sprite !== before.sprite) frameIndex = 0;
     clearInterval(frameTimer);
     frameTimer = null;
-    if (FRAME_MS[pace(now)]) frameTimer = setInterval(() => { frameIndex++; draw(); }, FRAME_MS[pace(now)]);
+    const ms = FRAME_MS[pace(now)];
+    if (ms) frameTimer = setInterval(() => { frameIndex++; draw(); }, ms);
   }
   const inAir = (p) => p === 'air' || p === 'hop';
   if (inAir(prev.pose) && !inAir(state.pose) && state.pose !== 'drag') playOnce('fx-land');
   else if (prev.emotion !== state.emotion && state.pose === 'idle') playOnce('fx-pop');
+  if (state.speech && state.speech !== prev.speech && window.soundFx) {
+    window.soundFx.playSpeech(state.speechClickable ? 'convo' : 'alert');
+  }
   draw();
   showBars();
   showBubble();
@@ -113,7 +168,9 @@ function showBars() {
 // A fala (alerta) tem prioridade; passando o mouse aparece o resumo.
 function showBubble() {
   const text = state.speech || (hovering && state.pose !== 'drag' ? state.summary : '');
-  bubble.classList.toggle('speech', !!state.speech);
+  const isSpeech = !!state.speech;
+  bubble.classList.toggle('speech', isSpeech);
+  bubble.classList.toggle('clickable', isSpeech && !!state.speechClickable);
   if (text) bubble.textContent = text; // ao esconder mantém o texto até a transição acabar
   bubble.style.setProperty('--shift', `${bubbleShift()}px`);
   bubble.classList.toggle('show', !!text);
@@ -132,22 +189,27 @@ function bubbleShift() {
   return Math.round(Math.max(-max, Math.min(max, shift)));
 }
 
-// ---------- mouse: a janela ignora cliques fora do desenho ----------
-let ignoring = true;
-function setIgnore(v) {
-  if (v === ignoring) return;
-  ignoring = v;
-  mascotBridge.setIgnore(v);
-}
+// ---------- mouse: o processo principal coordena qual mascote captura cliques (evita conflito entre filhos) ----------
 function overSprite(x, y) {
-  const left = window.innerWidth / 2 - 32;
-  return x >= left && x <= left + 64 && y >= window.innerHeight - 60;
+  const scale = Number.isFinite(state.scale) && state.scale > 0 ? state.scale : 1;
+  const w = 64 * scale;
+  const h = 60 * scale;
+  const left = window.innerWidth / 2 - w / 2;
+  return x >= left && x <= left + w && y >= window.innerHeight - h;
 }
 
 let down = null; // { x, y } em coordenadas de tela
 let dragging = false;
 window.addEventListener('mousemove', (e) => {
   if (down) {
+    if ((e.buttons & 1) === 0) {
+      const wasDrag = dragging;
+      down = null;
+      dragging = false;
+      if (mascotBridge.mouseUp) mascotBridge.mouseUp();
+      if (wasDrag) mascotBridge.dragEnd();
+      return;
+    }
     const dx = e.screenX - down.x;
     const dy = e.screenY - down.y;
     if (!dragging && Math.hypot(dx, dy) > 4) {
@@ -157,33 +219,52 @@ window.addEventListener('mousemove', (e) => {
     if (dragging) mascotBridge.dragMove(dx, dy);
     return;
   }
-  const inside = overSprite(e.clientX, e.clientY);
-  setIgnore(!inside);
-  if (inside === hovering) return;
-  hovering = inside;
+  const onSprite = overSprite(e.clientX, e.clientY);
+  if (onSprite === hovering) return;
+  hovering = onSprite;
   clearTimeout(hoverTimer);
-  if (inside) hoverTimer = setTimeout(showBubble, 350);
+  if (onSprite) hoverTimer = setTimeout(showBubble, 350);
   else showBubble();
 });
 document.addEventListener('mouseleave', () => {
   if (down) return;
   hovering = false;
   clearTimeout(hoverTimer);
-  setIgnore(true);
   showBubble();
 });
+bubble.addEventListener('mousedown', (e) => {
+  if (state.speech && state.speechClickable) e.stopPropagation();
+});
+bubble.addEventListener('click', (e) => {
+  if (!state.speech || !state.speechClickable) return;
+  e.stopPropagation();
+  if (mascotBridge.speechClick) mascotBridge.speechClick();
+});
 actor.addEventListener('mousedown', (e) => {
+  if (e.button === 1) {
+    e.preventDefault();
+    if (mascotBridge.middleClick) mascotBridge.middleClick();
+    return;
+  }
   if (e.button !== 0) return;
   down = { x: e.screenX, y: e.screenY };
   dragging = false;
+  if (mascotBridge.mouseDown) mascotBridge.mouseDown();
+});
+window.addEventListener('auxclick', (e) => {
+  if (e.button === 1) e.preventDefault();
 });
 window.addEventListener('mouseup', () => {
   if (!down) return;
   const wasDrag = dragging;
   down = null;
   dragging = false;
+  if (mascotBridge.mouseUp) mascotBridge.mouseUp();
   if (wasDrag) mascotBridge.dragEnd();
-  else mascotBridge.click();
+  else {
+    if (window.soundFx) window.soundFx.playBalloonOpen();
+    mascotBridge.click();
+  }
 });
 window.addEventListener('contextmenu', (e) => {
   e.preventDefault();
@@ -192,5 +273,14 @@ window.addEventListener('contextmenu', (e) => {
 
 mascotBridge.onState(apply);
 mascotBridge.onGaze((g) => { gaze = g; draw(); });
+if (mascotBridge.onResetInput) {
+  mascotBridge.onResetInput(() => {
+    clearTimeout(hoverTimer);
+    down = null;
+    dragging = false;
+    hovering = false;
+    showBubble();
+  });
+}
 apply({});
 mascotBridge.ready();

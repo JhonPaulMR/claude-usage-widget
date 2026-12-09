@@ -20,13 +20,32 @@ class UsageError extends Error {
   }
 }
 
-function readToken(now = Date.now()) {
-  let raw;
+function readCredentials(credPath = CRED_PATH) {
   try {
-    raw = JSON.parse(fs.readFileSync(CRED_PATH, 'utf8')).claudeAiOauth;
+    const parsed = JSON.parse(fs.readFileSync(credPath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
   } catch {
-    throw new UsageError('auth', 'Credenciais do Claude Code não encontradas');
+    return null;
   }
+}
+
+function writeCredentials(obj, credPath = CRED_PATH) {
+  const dir = path.dirname(credPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${credPath}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, credPath);
+  } catch (e) {
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup error */ }
+    throw e;
+  }
+}
+
+function readToken(now = Date.now()) {
+  const creds = readCredentials();
+  const raw = creds && creds.claudeAiOauth;
+  if (!creds) throw new UsageError('auth', 'Credenciais do Claude Code não encontradas');
   if (!raw || !raw.accessToken) throw new UsageError('auth', 'Sem token no arquivo de credenciais');
   if (raw.expiresAt && raw.expiresAt < now) {
     const err = new UsageError('auth', 'Token expirado — abra o Claude Code para renovar');
@@ -37,13 +56,15 @@ function readToken(now = Date.now()) {
 }
 
 // Validade do token em ms (epoch), ou null se não der para ler. Nunca devolve o token.
-function readExpiry() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(CRED_PATH, 'utf8')).claudeAiOauth;
-    return raw && typeof raw.expiresAt === 'number' ? raw.expiresAt : null;
-  } catch {
-    return null;
-  }
+function readExpiry(credPath = CRED_PATH) {
+  const creds = readCredentials(credPath);
+  const raw = creds && creds.claudeAiOauth;
+  return raw && typeof raw.expiresAt === 'number' ? raw.expiresAt : null;
+}
+
+function isExpiringSoon(now = Date.now(), marginMs = 5 * 60 * 1000, credPath = CRED_PATH) {
+  const exp = readExpiry(credPath);
+  return exp != null && exp <= now + marginMs;
 }
 
 function toMs(v) {
@@ -137,7 +158,9 @@ async function request(url, init, { fetchImpl = defaultFetch(), timeoutMs = TIME
 
 function classifyStatus(res) {
   if (res.status === 401 || res.status === 403) {
-    return new UsageError('auth', 'Sessão expirada — abra o Claude Code');
+    const err = new UsageError('auth', 'Sessão expirada — abra o Claude Code');
+    err.expired = true;
+    return err;
   }
   if (res.status === 429) {
     const err = new UsageError('ratelimit', 'Muitas consultas, aguardando');
@@ -222,4 +245,18 @@ function fetchDemo(now = Date.now()) {
   };
 }
 
-module.exports = { fetchUsage, fetchDemo, normalizeOauth, normalizeHeaders, classifyStatus, readExpiry, request, UsageError, CRED_PATH };
+module.exports = {
+  fetchUsage,
+  fetchDemo,
+  normalizeOauth,
+  normalizeHeaders,
+  classifyStatus,
+  readCredentials,
+  writeCredentials,
+  readExpiry,
+  isExpiringSoon,
+  defaultFetch,
+  request,
+  UsageError,
+  CRED_PATH,
+};

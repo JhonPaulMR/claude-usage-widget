@@ -10,6 +10,7 @@ const JUMP_CLEARANCE = 36; // quanto o pulo passa acima do chão de destino
 const HALF_W = 32; // meia largura do desenho (16 px x escala 4)
 const LONG_RATELIMIT_MS = 2 * MIN;
 const ADJ_TOLERANCE = 4;
+const SHAKE_CONFUSE_MS = 6000;
 
 // Uma emoção por vez, nesta prioridade: morto > confuso > preocupado > cansado > feliz.
 // p: o payload enviado à interface ({ state, data, forecast, nextAt }).
@@ -113,8 +114,9 @@ function stepWalk(s, dt, cur, displays) {
   const move = Math.min(speed * dt, s.left);
   let cx = s.cx + s.dir * move;
   const left = s.left - move;
-  const minX = cur.bounds.x + HALF_W;
-  const maxX = cur.bounds.x + cur.bounds.width - HALF_W;
+  const halfW = Number.isFinite(s.halfW) && s.halfW > 0 ? s.halfW : HALF_W;
+  const minX = cur.bounds.x + halfW;
+  const maxX = cur.bounds.x + cur.bounds.width - halfW;
   const next = neighbor(displays, cur, s.dir);
   // Só importa a borda para onde ele anda: logo depois de entrar num monitor ele ainda está
   // encostado na borda de trás, e isso não é motivo para dar meia-volta.
@@ -215,10 +217,236 @@ function balloonPosition(sprite, content, win, area, gap = 10) {
   return { x: Math.round(left - (win.width - content.width)), y: Math.round(Math.max(area.y + margin, top)) };
 }
 
+// Conta inversões significativas de direção num eixo (ignora micro-tremor abaixo de swingMin).
+function countReversals(values, swingMin) {
+  if (values.length < 2) return 0;
+  let anchor = values[0];
+  let dir = 0;
+  let reversals = 0;
+  for (let i = 1; i < values.length; i++) {
+    const v = values[i];
+    if (dir === 0) {
+      if (v - anchor >= swingMin) { dir = 1; anchor = v; }
+      else if (anchor - v >= swingMin) { dir = -1; anchor = v; }
+    } else if (dir === 1) {
+      if (v > anchor) anchor = v;
+      else if (anchor - v >= swingMin) { reversals++; dir = -1; anchor = v; }
+    } else {
+      if (v < anchor) anchor = v;
+      else if (v - anchor >= swingMin) { reversals++; dir = 1; anchor = v; }
+    }
+  }
+  return reversals;
+}
+
+// Detector puro de chacoalhão rápido durante o arrasto (alimentado com x, y, now).
+function createShakeDetector({ windowMs = 650, minReversals = 4, minSpanPx = 35 } = {}) {
+  let points = [];
+  const swingMin = Math.max(4, Math.min(12, minSpanPx * 0.3));
+
+  return {
+    record(x, y, now = Date.now()) {
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(now)) return false;
+      points.push({ x, y, now });
+      const cutoff = now - windowMs;
+      while (points.length && points[0].now < cutoff) points.shift();
+      if (points.length < 3) return false;
+
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      const xs = [];
+      const ys = [];
+      for (const p of points) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+        xs.push(p.x);
+        ys.push(p.y);
+      }
+      const spanX = maxX - minX;
+      const spanY = maxY - minY;
+      if (spanX >= minSpanPx && countReversals(xs, swingMin) >= minReversals) return true;
+      if (spanY >= minSpanPx && countReversals(ys, swingMin) >= minReversals) return true;
+      return false;
+    },
+    reset() {
+      points = [];
+    },
+  };
+}
+
+// Limite seguro de filhos simultâneos conforme CPU, RAM e tempo médio do tick (para não travar PCs fracos).
+function computeSafeMaxChildren({ cpuCount, totalMemBytes, avgTickMs = 0 } = {}) {
+  const cpus = Number.isFinite(cpuCount) && cpuCount > 0 ? cpuCount : 4;
+  const gb = (Number.isFinite(totalMemBytes) && totalMemBytes > 0 ? totalMemBytes : 8 * 1024 ** 3) / (1024 ** 3);
+  const ramCap = gb <= 4 ? 2 : gb <= 8 ? 5 : gb <= 16 ? 8 : 10;
+  const cpuCap = cpus <= 2 ? 2 : cpus <= 4 ? 5 : cpus <= 8 ? 8 : 10;
+  let cap = Math.max(2, Math.min(10, Math.min(ramCap, cpuCap)));
+  if (Number.isFinite(avgTickMs) && avgTickMs > 28) {
+    const penalty = Math.ceil((avgTickMs - 28) / 8);
+    cap = Math.max(0, cap - penalty);
+  }
+  return cap;
+}
+
+// Roteamento de falas de conversas entre o mascote principal e os filhos.
+// Mantém mapeamento pegajoso em existingMap e limpa sessões inativas.
+function routeConversationSpeech(sessionId, activeSessionIds = [], childIds = [], existingMap = {}) {
+  const active = [];
+  const seen = new Set();
+  for (const id of Array.isArray(activeSessionIds) ? activeSessionIds : []) {
+    if (id && !seen.has(id)) { seen.add(id); active.push(id); }
+  }
+  if (sessionId && !seen.has(sessionId)) {
+    seen.add(sessionId);
+    active.push(sessionId);
+  }
+
+  const children = Array.isArray(childIds) ? childIds.filter(Boolean) : [];
+  const prev = existingMap && typeof existingMap === 'object' ? existingMap : {};
+  const map = {};
+
+  if (!active.length) return { targetId: 'main', map };
+
+  const primary = active[0];
+  map[primary] = 'main';
+
+  if (active.length === 1 || sessionId === primary) {
+    // Ainda preserva mapeamento limpo se houver outras sessões ativas
+    if (active.length === 1) return { targetId: 'main', map };
+  }
+
+  const childSet = new Set(children);
+  const usedChildren = new Set();
+
+  // Primeiro preserva mapeamentos pegajosos válidos de sessões ainda ativas
+  for (const sid of active.slice(1)) {
+    const prevTarget = prev[sid];
+    if (prevTarget && prevTarget !== 'main' && childSet.has(prevTarget) && !usedChildren.has(prevTarget)) {
+      map[sid] = prevTarget;
+      usedChildren.add(prevTarget);
+    }
+  }
+
+  // Depois atribui filhos livres 1-para-1 para sessões extras sem mapeamento
+  for (const sid of active.slice(1)) {
+    if (map[sid]) continue;
+    const free = children.find((cid) => !usedChildren.has(cid));
+    if (free) {
+      map[sid] = free;
+      usedChildren.add(free);
+    } else {
+      map[sid] = 'main';
+    }
+  }
+
+  const targetId = (sessionId && map[sessionId]) || 'main';
+  return { targetId, map };
+}
+
+// Física de colisão / separação suave entre mascotes no chão para que não fiquem um em cima do outro.
+// Função pura: recebe lista de { id, cx, foot, scale, mode, cur } e dt (s).
+// Devolve { positions: { [id]: cx }, movedIds: string[], hasOverlap: boolean }.
+const COLLISION_PAD = 4;
+const COLLISION_PUSH_SPEED = 260; // px/s
+function resolveMascotCollisions(actors, dt = 1 / 60) {
+  const list = Array.isArray(actors) ? actors : [];
+  const nextX = {};
+  for (const a of list) nextX[a.id] = a.cx;
+  if (list.length < 2) return { positions: nextX, movedIds: [], hasOverlap: false };
+
+  const maxStep = Math.max(1.5, COLLISION_PUSH_SPEED * Math.min(0.05, Math.max(0.004, dt)));
+  let hasOverlap = false;
+
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    if (!a || a.mode === 'drag' || a.mode === 'air' || !a.cur) continue;
+    for (let j = i + 1; j < list.length; j++) {
+      const b = list[j];
+      if (!b || b.mode === 'drag' || b.mode === 'air' || !b.cur) continue;
+      if (a.cur.id !== b.cur.id) continue;
+      if (Math.abs((a.foot || 0) - (b.foot || 0)) > 24) continue;
+
+      const sa = Number.isFinite(a.scale) && a.scale > 0 ? a.scale : 1;
+      const sb = Number.isFinite(b.scale) && b.scale > 0 ? b.scale : 1;
+      const minDist = HALF_W * sa + HALF_W * sb + COLLISION_PAD;
+      const dx = nextX[b.id] - nextX[a.id];
+      const absDx = Math.abs(dx);
+      if (absDx >= minDist - 0.5) continue;
+
+      hasOverlap = true;
+      const overlap = minDist - absDx;
+      const dir = dx === 0 ? (i < j ? 1 : -1) : Math.sign(dx);
+      const push = Math.min(overlap, maxStep);
+
+      const bounds = a.cur.bounds;
+      const aMin = bounds.x + HALF_W * sa;
+      const aMax = bounds.x + bounds.width - HALF_W * sa;
+      const bMin = bounds.x + HALF_W * sb;
+      const bMax = bounds.x + bounds.width - HALF_W * sb;
+
+      const aPinned = (dir > 0 && nextX[a.id] <= aMin + 0.5) || (dir < 0 && nextX[a.id] >= aMax - 0.5);
+      const bPinned = (dir > 0 && nextX[b.id] >= bMax - 0.5) || (dir < 0 && nextX[b.id] <= bMin + 0.5);
+
+      if (aPinned && !bPinned) {
+        nextX[b.id] = Math.max(bMin, Math.min(bMax, nextX[b.id] + dir * push));
+      } else if (bPinned && !aPinned) {
+        nextX[a.id] = Math.max(aMin, Math.min(aMax, nextX[a.id] - dir * push));
+      } else {
+        nextX[a.id] = Math.max(aMin, Math.min(aMax, nextX[a.id] - dir * (push / 2)));
+        nextX[b.id] = Math.max(bMin, Math.min(bMax, nextX[b.id] + dir * (push / 2)));
+      }
+    }
+  }
+
+  const movedIds = [];
+  for (const a of list) {
+    if (Math.abs(nextX[a.id] - a.cx) > 0.05) movedIds.push(a.id);
+  }
+  return { positions: nextX, movedIds, hasOverlap };
+}
+
+// Planeja formação lado a lado para múltiplos mascotes irem até o mouse sem disputar o mesmo pixel.
+// Ordena pela posição atual cx (esquerda -> direita) para evitar cruzamento/engarrafamento.
+function planGoToFormation(actors, targetX, targetDisplay, gapPx = 8) {
+  const list = Array.isArray(actors) ? actors.filter(Boolean) : [];
+  if (!list.length) return [];
+
+  const sorted = [...list].sort((a, b) => (a.cx - b.cx) || String(a.id).localeCompare(String(b.id)));
+  const scales = sorted.map((a) => (Number.isFinite(a.scale) && a.scale > 0 ? a.scale : 1));
+
+  // Posições relativas acumuladas a partir do primeiro da fila
+  const offsets = [0];
+  for (let i = 1; i < sorted.length; i++) {
+    offsets.push(offsets[i - 1] + HALF_W * scales[i - 1] + HALF_W * scales[i] + gapPx);
+  }
+  const span = offsets[offsets.length - 1];
+  let firstX = targetX - span / 2;
+
+  if (targetDisplay && targetDisplay.bounds) {
+    const b = targetDisplay.bounds;
+    const minFirst = b.x + HALF_W * scales[0];
+    const maxLast = b.x + b.width - HALF_W * scales[scales.length - 1];
+    if (firstX < minFirst) firstX = minFirst;
+    if (firstX + span > maxLast) firstX = Math.max(minFirst, maxLast - span);
+  }
+
+  return sorted.map((a, idx) => {
+    const slotX = Math.round(firstX + offsets[idx]);
+    return {
+      id: a.id,
+      slotX,
+      plan: planGoTo(a.cx, slotX),
+    };
+  });
+}
+
 module.exports = {
-  GRAVITY, WALK_SPEED, RUN_SPEED, HALF_W, EMOTES,
-  planGoTo, shownEmotion, detectReset, gaze, bars,
+  GRAVITY, WALK_SPEED, RUN_SPEED, HALF_W, EMOTES, SHAKE_CONFUSE_MS,
+  planGoTo, planGoToFormation, resolveMascotCollisions,
+  shownEmotion, detectReset, gaze, bars,
   emotion, summary, nextWalkDelayMs, planWalk,
   groundOf, displayAt, neighbor, jumpVelocity, stepAir, stepWalk,
   parseForeground, isFullscreen, balloonPosition,
+  createShakeDetector, computeSafeMaxChildren, routeConversationSpeech,
 };

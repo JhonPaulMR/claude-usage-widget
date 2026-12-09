@@ -76,8 +76,72 @@
           <option value="none">Nenhuma</option>
         </select>
       </label>
+      <div class="field">
+        <span>Quem segue o mouse ao chamar<small>Clique com o botão do scroll em qualquer mascote para marcar/desmarcar individualmente.</small></span>
+        <span>
+          <button type="button" data-action="follow-main">Só o principal</button>
+          <button type="button" data-action="follow-all">Todos</button>
+        </span>
+      </div>
+      <label class="field">
+        <span>Filhos do Claude<small id="mascotCountHint">Mascotes extras com cores aleatórias (0 = só o principal).</small></span>
+        <input type="number" min="0" max="20" data-key="mascotCount" data-type="number" data-enabled-when="mode=mascot" id="mascotCount" />
+      </label>
+      <label class="field">
+        <span>Tamanho dos filhos (%)<small>De 50% até 100% do tamanho do Claude principal.</small></span>
+        <input type="number" min="50" max="100" step="5" data-key="mascotChildScale" data-type="number" data-enabled-when="mode=mascot" />
+      </label>
+      <label class="field">
+        <span>Fechar painel de consumo (segundos)<small>Tempo para o balão de consumo fechar sozinho (padrão: 10s).</small></span>
+        <input type="number" min="3" max="60" data-key="mascotBalloonSec" data-type="number" data-enabled-when="mode=mascot" />
+      </label>
       <label class="check"><input type="checkbox" data-key="mascotBar" data-enabled-when="mode=mascot" /><span>Barra de vida em cima do mascote<small>Mostra o que resta da sessão (grossa) e da semana (fina).</small></span></label>
       <label class="check"><input type="checkbox" data-key="mascotNotify" data-enabled-when="mode=mascot" /><span>Além da fala do mascote, mostrar a notificação do Windows</span></label>
+    </section>
+
+    <section>
+      <h2>Modo de caça ao Claude</h2>
+      <label class="field">
+        <span>Atalho da caçada<small id="huntKeyHint">Ativa/desativa a caçada em tela cheia (Esc também encerra).</small></span>
+        <select data-key="mascotHuntKey" data-enabled-when="mode=mascot">
+          <option value="Control+Alt+H">Ctrl+Alt+H</option>
+          <option value="Control+Shift+H">Ctrl+Shift+H</option>
+          <option value="Control+Alt+J">Ctrl+Alt+J</option>
+          <option value="F9">F9</option>
+          <option value="none">Nenhuma</option>
+        </select>
+      </label>
+      <div class="field">
+        <span>Caçada ao vivo<small>Armas: 1 Chicote, 2 Pistola, 3 Faca, 4 Martelo (ou rodinha do mouse).</small></span>
+        <button type="button" data-action="toggle-hunt" id="huntBtn" data-enabled-when="mode=mascot">Iniciar caçada</button>
+      </div>
+      <label class="check"><input type="checkbox" data-key="mascotHuntFiniteHp" data-enabled-when="mode=mascot" /><span>Usar vida definida por mascote<small>Desligado = sem perda de vida (continua até desligar o modo).</small></span></label>
+      <label class="field">
+        <span>Vida de cada mascote na caçada<small>De 10 a 500 (padrão: 100).</small></span>
+        <input type="number" min="10" max="500" step="10" data-key="mascotHuntMaxHp" data-type="number" data-enabled-when="mascotHuntFiniteHp" />
+      </label>
+      <label class="check"><input type="checkbox" data-key="mascotHuntVersus" data-enabled-when="mode=mascot" /><span>Variante Contra-ataque (Claude vs. Cursor)<small>O Claude (e cada filho com uma arma aleatória) persegue e ataca o seu cursor.</small></span></label>
+      <label class="check"><input type="checkbox" data-key="mascotHuntCursorFiniteHp" data-enabled-when="mascotHuntVersus" /><span>Vida definida para o cursor<small>Desligado = cursor com vida infinita; ligado = se zerar, o Claude vence.</small></span></label>
+      <label class="field">
+        <span>Vida do cursor no Contra-ataque<small>De 10 a 500 (padrão: 100).</small></span>
+        <input type="number" min="10" max="500" step="10" data-key="mascotHuntCursorMaxHp" data-type="number" data-enabled-when="mascotHuntCursorFiniteHp" />
+      </label>
+    </section>
+
+    <section>
+      <h2>Conversas do Claude</h2>
+      <label class="check"><input type="checkbox" data-key="mascotConvoNotify" data-enabled-when="mode=mascot" /><span>Falar resultados e andamento das conversas<small>Avisa quando o Claude termina de responder ou conclui tarefas/agentes (filhos assumem conversas extras).</small></span></label>
+      <label class="field">
+        <span>Ao clicar no balão da conversa, abrir</span>
+        <select data-key="mascotConvoTarget" data-enabled-when="mascotConvoNotify">
+          <option value="code">Janela do Claude Code</option>
+          <option value="desktop">Claude Desktop</option>
+        </select>
+      </label>
+      <div class="field">
+        <span>Hooks nativos do Claude Code<small id="hooksHint">Opcional: entrega avisos instantâneos de Stop, SubagentStop e Notification.</small></span>
+        <button type="button" data-action="toggle-hooks" id="hooksBtn">Instalar hooks</button>
+      </div>
     </section>
 
     <section>
@@ -129,9 +193,13 @@
 
     <section>
       <h2>Token e consumo</h2>
-      <label class="check"><input type="checkbox" data-key="autoRenew" /><span>Renovar o token automaticamente</span></label>
-      <label class="check"><input type="checkbox" data-key="autoRenewPaid" data-enabled-when="autoRenew" /><span>Permitir renovação com requisição mínima<small>Gasta um pouco de uso.</small></span></label>
+      <label class="check"><input type="checkbox" data-key="autoRenew" /><span>Renovar o token automaticamente<small>Tenta OAuth direto primeiro e usa o Claude Code como fallback.</small></span></label>
+      <label class="check"><input type="checkbox" data-key="autoRenewPaid" data-enabled-when="autoRenew" /><span>Permitir renovação com requisição mínima<small>Gasta um pouco de uso se o OAuth direto e o comando gratuito falharem.</small></span></label>
       <label class="check"><input type="checkbox" data-key="paidFallback" /><span>Plano B se o formato do endpoint mudar<small>Gasta um pouco de uso.</small></span></label>
+      <div class="field">
+        <span>Renovação manual</span>
+        <button type="button" data-action="renew-token">Renovar token agora</button>
+      </div>
       <p class="hint" id="renewal"></p>
     </section>
 

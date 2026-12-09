@@ -20,7 +20,20 @@ const DEFAULTS = {
   mascotBar: true, // barra de vida em cima do mascote
   mascotEmote: 'auto', // auto (segue o uso) ou uma reação fixada
   mascotCallKey: 'Control+Alt+M', // atalho global: o mascote vai andando até o mouse
+  mascotFollowers: ['main'], // quais mascotes vão até o mouse (padrão: só o principal; alternável com clique do scroll)
   mascotPos: null, // { cx, foot }: ponto dos pés na tela
+  mascotCount: 0, // quantidade de filhos extras (0 = só o Claude principal)
+  mascotChildScale: 100, // tamanho dos filhos em % (50 a 100)
+  mascotChildEmotes: {}, // { [childId]: emote } reação fixada individual de cada filho
+  mascotBalloonSec: 10, // tempo em segundos para fechar o painel de consumo automaticamente
+  mascotHuntKey: 'Control+Alt+H', // atalho global do Modo de Caça
+  mascotHuntFiniteHp: false, // false = vida infinita; true = vida definida por mascote
+  mascotHuntMaxHp: 100, // vida inicial por mascote no modo com vida definida
+  mascotHuntVersus: false, // true = modo Contra-ataque (Claude persegue e ataca o cursor)
+  mascotHuntCursorFiniteHp: false, // false = cursor com vida infinita; true = cursor perde vida
+  mascotHuntCursorMaxHp: 100, // vida inicial do cursor no modo Contra-ataque
+  mascotConvoNotify: false, // falar andamento/término de conversas, tasks e agentes
+  mascotConvoTarget: 'code', // 'code' (janela do Claude Code) | 'desktop' (Claude Desktop)
   displays: null, // { [idDoMonitor]: { enabled, top } }; top relativo à área útil do monitor (null = centralizado)
   demo: false,
   chartMode: 'separate', // separate | combined | session | weekly

@@ -11,15 +11,47 @@
 const MASCOT_W = 16;
 const MASCOT_H = 15;
 const MASCOT_COLORS = { o: '#d97757', g: '#8d8d92', k: '#1f1e1d', w: '#f4f4f2', b: '#60a5fa' };
+const MASCOT_PALETTES = [
+  '#f43f5e', '#14b8a6', '#8b5cf6', '#f59e0b',
+  '#38bdf8', '#ec4899', '#10b981', '#6366f1',
+  '#fb7185', '#84cc16', '#06b6d4', '#eab308',
+];
 
 const BLANK = '................';
 const NO_SYMBOL = [BLANK, BLANK, BLANK, BLANK, BLANK];
+const ZZZ_SYMBOL = [
+  '...........www..',
+  '............w...',
+  '...........www..',
+  '........ww......',
+  BLANK,
+];
+const QUESTION_SYMBOL = [
+  '.......ww.......',
+  '.........w......',
+  '........w.......',
+  BLANK,
+  '........w.......',
+];
 
 const BODY = '..oooooooooooo..';
 const BODY_ARMS = 'oooooooooooooooo';
 const EYES = '..ookooooookoo..'; // olhos verticais de 1 px, como no original
 const LEGS = '...o.o....o.o...';
 const WALK_EYES = '..oookooooooko..'; // olhando para onde anda
+
+const GRAY_BODY = '..gggggggggggg..';
+const GRAY_ARMS = 'gggggggggggggggg';
+
+const WALK_LEGS_A = [LEGS, '...o......o.....'];
+const WALK_LEGS_B = [LEGS, LEGS];
+const WALK_LEGS_C = [LEGS, '.....o......o...'];
+
+const DRAG_LEGS_0 = ['...o.o....o.o...', '..o..o....o..o..'];
+const DRAG_LEGS_1 = ['....o.o..o.o....', '....o......o....'];
+
+const AIR_LEGS_0 = ['..o..o....o..o..', '.o...o....o...o.'];
+const AIR_LEGS_1 = ['...o.o....o.o...', '..o...o..o...o..'];
 
 const MASCOT_POSES = {
   // Parado, sem emoção: a forma original.
@@ -54,11 +86,7 @@ const MASCOT_POSES = {
 
   // Semanal acima de 50%: olhos semicerrados, braços caídos e "z z".
   cansado: [[
-    '...........www..',
-    '............w...',
-    '...........www..',
-    '........ww......',
-    BLANK,
+    ...ZZZ_SYMBOL,
     BODY,
     BODY,
     BODY,
@@ -88,11 +116,7 @@ const MASCOT_POSES = {
 
   // Sem dados: um olho maior que o outro, um braço levantado e "?".
   confuso: [[
-    '.......ww.......',
-    '.........w......',
-    '........w.......',
-    BLANK,
-    '........w.......',
+    ...QUESTION_SYMBOL,
     BODY,
     BODY,
     'ooookooooookko..',
@@ -110,22 +134,28 @@ const MASCOT_POSES = {
     ...NO_SYMBOL,
     '...g.g....g.g...',
     '...g.g....g.g...',
-    '..gggggggggggg..',
-    '..gggggggggggg..',
-    'gggggggggggggggg',
+    GRAY_BODY,
+    GRAY_BODY,
+    GRAY_ARMS,
     'gggkgkggggkgkggg',
     '..ggkggggggkgg..',
     '..gkgkggggkgkg..',
-    '..gggggggggggg..',
-    '..gggggggggggg..',
+    GRAY_BODY,
+    GRAY_BODY,
   ]],
 
   // Andando para a direita, quatro quadros: passo, apoio, passo com a outra perna, apoio.
   andando: [
-    [...NO_SYMBOL, BODY, BODY, WALK_EYES, WALK_EYES, BODY_ARMS, BODY_ARMS, BODY, BODY, LEGS, '...o......o.....'],
-    [...NO_SYMBOL, BODY, BODY, WALK_EYES, WALK_EYES, BODY_ARMS, BODY_ARMS, BODY, BODY, LEGS, LEGS],
-    [...NO_SYMBOL, BODY, BODY, WALK_EYES, WALK_EYES, BODY_ARMS, BODY_ARMS, BODY, BODY, LEGS, '.....o......o...'],
-    [...NO_SYMBOL, BODY, BODY, WALK_EYES, WALK_EYES, BODY_ARMS, BODY_ARMS, BODY, BODY, LEGS, LEGS],
+    [...NO_SYMBOL, BODY, BODY, WALK_EYES, WALK_EYES, BODY_ARMS, BODY_ARMS, BODY, BODY, ...WALK_LEGS_A],
+    [...NO_SYMBOL, BODY, BODY, WALK_EYES, WALK_EYES, BODY_ARMS, BODY_ARMS, BODY, BODY, ...WALK_LEGS_B],
+    [...NO_SYMBOL, BODY, BODY, WALK_EYES, WALK_EYES, BODY_ARMS, BODY_ARMS, BODY, BODY, ...WALK_LEGS_C],
+    [...NO_SYMBOL, BODY, BODY, WALK_EYES, WALK_EYES, BODY_ARMS, BODY_ARMS, BODY, BODY, ...WALK_LEGS_B],
+  ],
+
+  // Segurando pelo cangote: braços erguidos/encolhidos e pernas balançando.
+  segurando: [
+    [...NO_SYMBOL, '..o.oooooooo.o..', BODY, EYES, EYES, BODY, BODY, BODY, '...oooooooooo...', ...DRAG_LEGS_0],
+    [...NO_SYMBOL, '..o.oooooooo.o..', BODY, EYES, EYES, BODY, BODY, BODY, '...oooooooooo...', ...DRAG_LEGS_1],
   ],
 
   // Solto no ar: braços para cima, olhos arregalados, pernas abertas.
@@ -143,8 +173,7 @@ const MASCOT_POSES = {
     BODY,
     BODY,
     BODY,
-    '..o..o....o..o..',
-    '.o...o....o...o.',
+    ...AIR_LEGS_0,
   ]],
 
   // Dando um alerta: gesticula com um braço enquanto o balão de fala aparece.
@@ -153,6 +182,115 @@ const MASCOT_POSES = {
     [...NO_SYMBOL, BODY, BODY, '..ookooooookoooo', '..ookooooookoooo', 'oooooooooooooo..', 'oooooooooooooo..', BODY, BODY, LEGS, LEGS],
   ],
 };
+
+// Variantes por emoção: andar, segurar e cair.
+MASCOT_POSES.andando_neutro = MASCOT_POSES.andando;
+MASCOT_POSES.andando_feliz = [
+  [...NO_SYMBOL, BODY, BODY, 'ooookooooookoooo', 'oookokooookokooo', BODY, BODY, BODY, BODY, ...WALK_LEGS_A],
+  [...NO_SYMBOL, BODY, BODY, 'ooookooooookoooo', 'oookokooookokooo', BODY, BODY, BODY, BODY, ...WALK_LEGS_B],
+  [...NO_SYMBOL, BODY, BODY, 'ooookooooookoooo', 'oookokooookokooo', BODY, BODY, BODY, BODY, ...WALK_LEGS_C],
+  [...NO_SYMBOL, BODY, BODY, 'ooookooooookoooo', 'oookokooookokooo', BODY, BODY, BODY, BODY, ...WALK_LEGS_B],
+];
+MASCOT_POSES.andando_cansado = [
+  [...ZZZ_SYMBOL, BODY, BODY, BODY, '..okkooooookko..', BODY, BODY_ARMS, BODY_ARMS, BODY, LEGS, '..o........o....'],
+  [...ZZZ_SYMBOL, BODY, BODY, BODY, '..okkooooookko..', BODY, BODY_ARMS, BODY_ARMS, BODY, ...WALK_LEGS_B],
+  [...ZZZ_SYMBOL, BODY, BODY, BODY, '..okkooooookko..', BODY, BODY_ARMS, BODY_ARMS, BODY, LEGS, '....o........o..'],
+  [...ZZZ_SYMBOL, BODY, BODY, BODY, '..okkooooookko..', BODY, BODY_ARMS, BODY_ARMS, BODY, ...WALK_LEGS_B],
+];
+MASCOT_POSES.andando_preocupado = [
+  [...NO_SYMBOL, '..oookooookooo.b', '..okkooooookko.b', BODY, WALK_EYES, 'ooookooooookoooo', BODY_ARMS, BODY, BODY, '..o.o......o.o..', '..o..........o..'],
+  [...NO_SYMBOL, '..oookooookooo.b', '..okkooooookko.b', BODY, WALK_EYES, 'ooookooooookoooo', BODY_ARMS, BODY, BODY, ...WALK_LEGS_B],
+  [...NO_SYMBOL, '..oookooookooo.b', '..okkooooookko.b', BODY, WALK_EYES, 'ooookooooookoooo', BODY_ARMS, BODY, BODY, '....o.o..o.o....', '......o....o....'],
+  [...NO_SYMBOL, '..oookooookooo.b', '..okkooooookko.b', BODY, WALK_EYES, 'ooookooooookoooo', BODY_ARMS, BODY, BODY, ...WALK_LEGS_B],
+];
+MASCOT_POSES.andando_confuso = [
+  [...QUESTION_SYMBOL, BODY, BODY, 'ooookooooookko..', 'ooookooooookko..', '..oooooooooooooo', '..oooooooooooooo', BODY, BODY, LEGS, '..o.......o.....'],
+  [...QUESTION_SYMBOL, BODY, BODY, 'ooookooooookko..', 'ooookooooookko..', '..oooooooooooooo', '..oooooooooooooo', BODY, BODY, ...WALK_LEGS_B],
+  [...QUESTION_SYMBOL, BODY, BODY, 'ooookooooookko..', 'ooookooooookko..', '..oooooooooooooo', '..oooooooooooooo', BODY, BODY, LEGS, '.....o.......o..'],
+  [...QUESTION_SYMBOL, BODY, BODY, 'ooookooooookko..', 'ooookooooookko..', '..oooooooooooooo', '..oooooooooooooo', BODY, BODY, '....o.o..o.o....', LEGS],
+];
+
+MASCOT_POSES.segurando_neutro = MASCOT_POSES.segurando;
+MASCOT_POSES.segurando_feliz = [
+  [...NO_SYMBOL, '..o.oooooooo.o..', BODY, '..ookooooookoo..', '..okokoookokoo..', BODY, BODY, BODY, '...oooooooooo...', ...DRAG_LEGS_0],
+  [...NO_SYMBOL, '..o.oooooooo.o..', BODY, '..ookooooookoo..', '..okokoookokoo..', BODY, BODY, BODY, '...oooooooooo...', ...DRAG_LEGS_1],
+];
+MASCOT_POSES.segurando_cansado = [
+  [...ZZZ_SYMBOL, '..o.oooooooo.o..', BODY, BODY, '..okkooooookko..', BODY, BODY, BODY, '...oooooooooo...', ...DRAG_LEGS_0],
+  [...ZZZ_SYMBOL, '..o.oooooooo.o..', BODY, BODY, '..okkooooookko..', BODY, BODY, BODY, '...oooooooooo...', ...DRAG_LEGS_1],
+];
+MASCOT_POSES.segurando_preocupado = [
+  [...NO_SYMBOL, '..o.oooooooo.o.b', '..oookooookooo.b', '..okkooooookko..', EYES, EYES, BODY, BODY, '...oooooooooo...', ...DRAG_LEGS_0],
+  [...NO_SYMBOL, '..o.oooooooo.o.b', '..oookooookooo.b', '..okkooooookko..', EYES, EYES, BODY, BODY, '...oooooooooo...', ...DRAG_LEGS_1],
+];
+MASCOT_POSES.segurando_confuso = [
+  [...QUESTION_SYMBOL, '..o.oooooooo.o..', BODY, '..ookooooookko..', '..ookooooookko..', BODY, BODY, BODY, '...oooooooooo...', ...DRAG_LEGS_0],
+  [...QUESTION_SYMBOL, '..o.oooooooo.o..', BODY, '..ookooooookko..', '..ookooooookko..', BODY, BODY, BODY, '...oooooooooo...', ...DRAG_LEGS_1],
+];
+MASCOT_POSES.segurando_morto = [
+  [...NO_SYMBOL, '..g.gggggggg.g..', GRAY_BODY, '..gkgkggggkgkg..', '..ggkggggggkgg..', '..gkgkggggkgkg..', GRAY_BODY, GRAY_BODY, '...gggggggggg...', '...g.g....g.g...', '...g.g....g.g...'],
+  [...NO_SYMBOL, '..g.gggggggg.g..', GRAY_BODY, '..gkgkggggkgkg..', '..ggkggggggkgg..', '..gkgkggggkgkg..', GRAY_BODY, GRAY_BODY, '...gggggggggg...', '...g.g....g.g...', '..g..g....g..g..'],
+];
+
+MASCOT_POSES.caindo_neutro = MASCOT_POSES.caindo;
+MASCOT_POSES.caindo_feliz = [
+  [BLANK, BLANK, BLANK, '....w......w....', '....w......w....', BODY_ARMS, BODY_ARMS, '..ookooooookoo..', '..okokoookokoo..', BODY, BODY, BODY, BODY, ...AIR_LEGS_0],
+  [BLANK, BLANK, BLANK, '....w......w....', '....w......w....', BODY_ARMS, BODY_ARMS, '..ookooooookoo..', '..okokoookokoo..', BODY, BODY, BODY, BODY, ...AIR_LEGS_1],
+];
+MASCOT_POSES.caindo_cansado = [
+  [...ZZZ_SYMBOL, BODY_ARMS, BODY_ARMS, BODY, '..okkooooookko..', BODY, BODY, BODY, BODY, ...AIR_LEGS_0],
+];
+MASCOT_POSES.caindo_preocupado = [
+  [BLANK, BLANK, BLANK, '...ww......ww...', '...w........w...', BODY_ARMS, '..oookooookooo.b', '..okkooooookko.b', '..okkooooookko..', BODY, BODY, BODY, BODY, ...AIR_LEGS_0],
+  [BLANK, BLANK, BLANK, '...ww......ww...', '...w........w...', BODY_ARMS, '..oookooookooo.b', '..okkooooookko.b', '..okkooooookko..', BODY, BODY, BODY, BODY, ...AIR_LEGS_1],
+];
+MASCOT_POSES.caindo_confuso = [
+  [...QUESTION_SYMBOL, BODY_ARMS, BODY_ARMS, '..ookooooookko..', '..ookooooookko..', BODY, BODY, BODY, BODY, ...AIR_LEGS_0],
+  [...QUESTION_SYMBOL, BODY_ARMS, BODY_ARMS, '..ookooooookko..', '..ookooooookko..', BODY, BODY, BODY, BODY, ...AIR_LEGS_1],
+];
+MASCOT_POSES.caindo_morto = [
+  [...NO_SYMBOL, '...g.g....g.g...', GRAY_BODY, GRAY_ARMS, GRAY_BODY, GRAY_BODY, '..gkgkggggkgkg..', '..ggkggggggkgg..', '..gkgkggggkgkg..', GRAY_BODY, '...gggggggggg...'],
+];
+
+// Tonto após ser chacoalhado com o mouse: estrelas girando acima da cabeça e olhos zonzeados (2 quadros).
+const STARS_0 = [
+  '..w..........w..',
+  '.www........www.',
+  '..w....w.....w..',
+  '......www.......',
+  '.......w........',
+];
+const STARS_1 = [
+  '.......w........',
+  '......www.......',
+  '..w....w.....w..',
+  '.www........www.',
+  '..w..........w..',
+];
+MASCOT_POSES.tonto = [
+  [...STARS_0, BODY, BODY, '..okkooooookoo..', '..ookooooookko..', 'oooooooooooooo..', '..oooooooooooooo', BODY, BODY, LEGS, LEGS],
+  [...STARS_1, BODY, BODY, '..ookooooookko..', '..okkooooookoo..', '..oooooooooooooo', 'oooooooooooooo..', BODY, BODY, LEGS, LEGS],
+];
+
+function resolvePoseSprite(pose, emotion) {
+  const emo = MASCOT_POSES[emotion] ? emotion : 'neutro';
+  if (pose === 'hop') return 'feliz';
+  if (pose === 'talk') return 'falando';
+  if (pose === 'walk') {
+    if (emo === 'morto') return 'morto';
+    if (emo === 'tonto') return MASCOT_POSES.andando_confuso ? 'andando_confuso' : 'andando';
+    return MASCOT_POSES[`andando_${emo}`] ? `andando_${emo}` : 'andando';
+  }
+  if (pose === 'drag') {
+    if (emo === 'tonto') return MASCOT_POSES.segurando_confuso ? 'segurando_confuso' : 'segurando';
+    return MASCOT_POSES[`segurando_${emo}`] ? `segurando_${emo}` : 'segurando';
+  }
+  if (pose === 'air') {
+    if (emo === 'tonto') return MASCOT_POSES.caindo_confuso ? 'caindo_confuso' : 'caindo';
+    return MASCOT_POSES[`caindo_${emo}`] ? `caindo_${emo}` : 'caindo';
+  }
+  return emo;
+}
 
 // Espelha um quadro na horizontal (andar para a esquerda).
 function mirrorFrame(frame) {
@@ -197,7 +335,7 @@ function gazeFrame(frame, gx, gy) {
 }
 
 // Scripts clássicos dividem o escopo global: um nome só para o que sai daqui.
-const mascotApi = { MASCOT_W, MASCOT_H, MASCOT_COLORS, MASCOT_POSES, mirrorFrame, blinkFrame, gazeFrame };
+const mascotApi = { MASCOT_W, MASCOT_H, MASCOT_COLORS, MASCOT_PALETTES, MASCOT_POSES, mirrorFrame, blinkFrame, gazeFrame, resolvePoseSprite };
 
 if (typeof module !== 'undefined' && module.exports) module.exports = mascotApi;
 else window.mascot = mascotApi;

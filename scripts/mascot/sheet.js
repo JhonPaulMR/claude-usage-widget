@@ -8,10 +8,12 @@ const INFO = {
   cansado: ['Cansado', 'Semanal acima de 50%. Olhos semicerrados, braços caídos, "z z".'],
   preocupado: ['Preocupado', 'A previsão pessimista acaba antes do reset. Sobrancelhas e gota de suor.'],
   confuso: ['Confuso', 'Sem dados (sem conexão, token expirado, limite de consultas). Olhos desiguais e "?".'],
+  tonto: ['Tonto (chacoalhado)', 'Após chacoalhar com o mouse. Estrelas girando acima da cabeça por 6 segundos.'],
   morto: ['Morto', 'Limite atingido antes do reset. De pernas para o ar, cinza, olhos em X.'],
-  andando: ['Andando', 'Modo passeio. Quatro quadros; para a esquerda usa o espelho.'],
-  caindo: ['Caindo', 'Solto no ar ou pulando para um chão mais baixo.'],
-  falando: ['Falando', 'Alerta virando fala. Gesticula com um braço; o texto vai no balão.'],
+  andando: ['Andando', 'Modo passeio (também possui variações por reação). Quatro quadros; espelho para a esquerda.'],
+  segurando: ['Segurando', 'Pose exclusiva enquanto arrastado pelo mouse (com variações por reação).'],
+  caindo: ['Caindo', 'Solto no ar ou pulando para um chão mais baixo (com variações por reação).'],
+  falando: ['Falando', 'Alerta ou atualização de conversa virando fala no balão.'],
 };
 
 function draw(frame, scale, theme) {
@@ -41,7 +43,9 @@ function figure(canvas, caption) {
 }
 
 const sheet = document.getElementById('sheet');
-for (const [name, frames] of Object.entries(MASCOT_POSES)) {
+for (const name of Object.keys(INFO)) {
+  const frames = window.mascot.MASCOT_POSES[name];
+  if (!frames) continue;
   const [title, text] = INFO[name];
   const box = document.createElement('section');
   box.className = 'pose';

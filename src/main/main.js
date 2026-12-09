@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { createStore } = require('./store');
 const { createWidgetManager } = require('./window');
-const { fetchUsage, fetchDemo, readExpiry, CRED_PATH } = require('./usageProvider');
+const { fetchUsage, fetchDemo, readExpiry, isExpiringSoon, CRED_PATH } = require('./usageProvider');
 const { nextBackoffSec, decayBackoffSec, nextDelaySec, isStuck, isOverdue } = require('./schedule');
 const { createDiagLog } = require('./diagLog');
 const { createTokenRefresher } = require('./tokenRefresher');
@@ -14,6 +14,9 @@ const { buildCharts } = require('./chart');
 const prefs = require('./prefs');
 const { createSettingsWindow } = require('./settingsWindow');
 const { createMascot } = require('./mascot');
+const { createHuntController } = require('./huntMode');
+const { createConversationWatcher, areClaudeHooksInstalled, installClaudeHooks, uninstallClaudeHooks } = require('./claudeConversations');
+const { focusClaudeTarget } = require('./windowFocus');
 
 const FORCE_DEMO = process.argv.includes('--demo');
 const SHORTCUT = 'Control+Alt+U';
@@ -24,7 +27,7 @@ if (!app.requestSingleInstanceLock()) {
   process.exit(0);
 }
 
-let store, widgets, mascot, tray, settingsWin, pollTimer, backoffSec = 0;
+let store, widgets, mascot, hunt, convoWatcher, tray, settingsWin, pollTimer, backoffSec = 0;
 let history, demoHistory; // pontos reais (arquivo) e pontos da demonstração (só memória)
 let payload = { state: 'loading', data: null, fetchedAt: null, message: '', nextAt: null };
 let fetching = false;
@@ -34,6 +37,9 @@ let diag = { write: () => {}, file: '' }; // registro de diagnóstico (userData/
 let lastLogged = ''; // evita repetir no registro a mesma falha a cada tentativa
 let callKey = null; // atalho registrado para chamar o mascote
 let callKeyFailed = false; // outro programa já usa o atalho
+let huntKey = null; // atalho registrado para o Modo de Caça
+let huntKeyFailed = false;
+let hookEventsFile = '';
 let lastRenewal = null; // resultado da última tentativa de renovar o token (aparece nas configurações)
 
 const tokenRefresher = createTokenRefresher({
@@ -87,27 +93,52 @@ function syncCallKey() {
   else callKeyFailed = true;
 }
 
+function syncHuntKey() {
+  if (huntKey) globalShortcut.unregister(huntKey);
+  huntKey = null;
+  huntKeyFailed = false;
+  const key = store.get('mascotHuntKey');
+  if (!mascot || !key || key === 'none') return;
+  if (globalShortcut.register(key, toggleHunt)) huntKey = key;
+  else huntKeyFailed = true;
+}
+
+function toggleHunt() {
+  if (!mascot || !hunt) return;
+  hunt.toggle();
+  rebuildMenu();
+}
+
 function callMascot() {
   if (!mascot) return;
   const result = mascot.goTo(screen.getCursorScreenPoint());
   if (result === 'fixed') mascot.say('Estou no modo fixo. Mude para passeio nas configurações.');
+  else if (result === 'none') mascot.say('Nenhum mascote marcado — clique com o scroll em um mascote.');
 }
 
-// Menu do botão direito no mascote: o menu normal mais as ações dele.
-function buildMascotMenu() {
-  const fixed = store.get('mascotEmote');
-  const temp = mascot.tempEmote();
+// Menu do botão direito no mascote: o menu normal mais as ações dele (suporta reação por filho).
+function buildMascotMenu(actorId = 'main') {
+  const fixed = mascot.fixedEmote ? mascot.fixedEmote(actorId) : store.get('mascotEmote');
+  const temp = mascot.tempEmote(actorId);
+  const following = mascot.isFollowingMouse ? mascot.isFollowingMouse(actorId) : actorId === 'main';
   const names = Object.keys(EMOTE_LABELS);
+  const setFixed = (val) => {
+    mascot.setTempEmote(null, 30000, actorId);
+    if (actorId === 'main') applyPref('mascotEmote', val);
+    else if (mascot.setFixedEmote) mascot.setFixedEmote(val, actorId);
+  };
   return Menu.buildFromTemplate([
     { label: 'Vir até o mouse', accelerator: callKey || undefined, enabled: store.get('mascotMove') === 'walk', click: callMascot },
+    { label: 'Seguir o mouse (clique do scroll)', type: 'checkbox', checked: following, click: () => { if (mascot.toggleFollowMouse) mascot.toggleFollowMouse(actorId); } },
+    { label: hunt && hunt.isActive() ? 'Parar caçada' : 'Modo de caça ao Claude', accelerator: huntKey || undefined, click: toggleHunt },
     {
-      label: 'Reação',
+      label: actorId === 'main' ? 'Reação' : 'Reação deste filho',
       submenu: [
-        { label: 'Automática (segue o uso)', type: 'radio', checked: fixed === 'auto' && !temp, click: () => { mascot.setTempEmote(null); applyPref('mascotEmote', 'auto'); } },
+        { label: 'Automática (segue o uso)', type: 'radio', checked: fixed === 'auto' && !temp, click: () => setFixed('auto') },
         { type: 'separator' },
-        ...names.map((n) => ({ label: `Fixar: ${EMOTE_LABELS[n]}`, type: 'radio', checked: fixed === n && !temp, click: () => { mascot.setTempEmote(null); applyPref('mascotEmote', n); } })),
+        ...names.map((n) => ({ label: `Fixar: ${EMOTE_LABELS[n]}`, type: 'radio', checked: fixed === n && !temp, click: () => setFixed(n) })),
         { type: 'separator' },
-        { label: 'Mostrar por 30 segundos', submenu: names.map((n) => ({ label: EMOTE_LABELS[n], click: () => mascot.setTempEmote(n) })) },
+        { label: 'Mostrar por 30 segundos', submenu: names.map((n) => ({ label: EMOTE_LABELS[n], click: () => mascot.setTempEmote(n, 30000, actorId) })) },
       ],
     },
     { type: 'separator' },
@@ -123,14 +154,17 @@ function applyMode() {
     mascot = createMascot({
       store,
       getDisplays: () => widgets.enabledDisplays(),
-      onMenu: (win) => buildMascotMenu().popup({ window: win }),
+      onMenu: (win, actorId) => buildMascotMenu(actorId || 'main').popup({ window: win }),
+      onSpeechClick: (meta) => focusClaudeTarget(store.get('mascotConvoTarget'), { cwd: meta && meta.cwd }),
     });
     mascot.update(payload);
   } else if (!on && mascot) {
+    if (hunt && hunt.isActive()) hunt.stop();
     mascot.destroy();
     mascot = null;
   }
   syncCallKey();
+  syncHuntKey();
 }
 
 function activeHistory() {
@@ -164,10 +198,10 @@ function schedule() {
   pollTimer = setTimeout(refresh, delayMs);
 }
 
-// Token vencido: pede ao Claude Code para renovar (escondido) e consulta de novo se der certo.
-function renewToken() {
+// Token vencido ou prestes a vencer: tenta OAuth direto primeiro e CLI como fallback.
+function renewToken({ force = false } = {}) {
   if (!store.get('autoRenew') || isDemo()) return;
-  tokenRefresher.refresh({ allowPaid: store.get('autoRenewPaid') }).then((r) => {
+  tokenRefresher.refresh({ allowPaid: store.get('autoRenewPaid'), force }).then((r) => {
     rebuildMenu();
     if (r.ok) refresh();
   });
@@ -218,6 +252,11 @@ async function refresh({ manual = false } = {}) {
   push();
   let error = null;
   try {
+    // Renovação proativa silenciosa (OAuth direto) quando o token está a menos de 5 min de vencer.
+    if (!isDemo() && store.get('autoRenew') && isExpiringSoon()) {
+      await tokenRefresher.refresh({ allowPaid: store.get('autoRenewPaid') });
+      rebuildMenu();
+    }
     const data = isDemo() ? fetchDemo() : await fetchUsage({ allowPaidFallback: store.get('paidFallback') });
     if (gen !== fetchGen) return;
     backoffSec = decayBackoffSec(backoffSec, store.get('intervalSec'));
@@ -257,7 +296,7 @@ async function refresh({ manual = false } = {}) {
     try { payload = withForecast(base); } catch { payload = { ...base, intervalSec: store.get('intervalSec') }; }
     if (e.expired && store.get('autoRenew')) {
       payload.renewing = true;
-      renewToken();
+      renewToken({ force: e.status === 401 || e.status === 403 });
     }
   } finally {
     if (gen === fetchGen) {
@@ -313,7 +352,7 @@ function renewalLabel() {
   if (!lastRenewal) return 'Nenhuma renovação nesta execução';
   const when = new Date(lastRenewal.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   if (lastRenewal.ok) {
-    const how = { free: 'sem custo', paid: 'requisição mínima', none: 'já estava válido' }[lastRenewal.tier] || '';
+    const how = { oauth: 'OAuth direto', free: 'sem custo', paid: 'requisição mínima', none: 'já estava válido' }[lastRenewal.tier] || '';
     return `Última renovação: ${when} (${how})`;
   }
   const why = {
@@ -350,6 +389,10 @@ function settingsState() {
     version: app.getVersion(),
     shortcut: 'Ctrl+Alt+U',
     callKeyFailed,
+    huntKeyFailed,
+    huntActive: !!(hunt && hunt.isActive()),
+    safeMaxChildren: mascot && mascot.safeMaxChildren ? mascot.safeMaxChildren() : 8,
+    hooksInstalled: areClaudeHooksInstalled(undefined, hookEventsFile),
   };
 }
 
@@ -384,6 +427,10 @@ function applyPref(key, value) {
     applyMode();
   } else if (key === 'mascotCallKey') {
     syncCallKey();
+  } else if (key === 'mascotHuntKey') {
+    syncHuntKey();
+  } else if (key === 'mascotConvoNotify') {
+    if (convoWatcher) convoWatcher.setEnabled(!!r.value);
   } else if (key.startsWith('mascot')) {
     if (mascot) mascot.refreshPrefs();
   } else if (key === 'autostart') {
@@ -421,6 +468,37 @@ app.whenReady().then(() => {
   if (store.get('history')) store.set('history', undefined); // migrado para history.jsonl
   widgets = createWidgetManager(store, { onChange: () => { rebuildMenu(); if (mascot) mascot.onDisplaysChanged(); } });
   widgets.sync();
+  hunt = createHuntController({
+    getDisplays: () => widgets.enabledDisplays(),
+    getActors: () => (mascot && mascot.getActorsSnapshot ? mascot.getActorsSnapshot() : []),
+    getPrefs: () => ({
+      finiteHp: store.get('mascotHuntFiniteHp'),
+      maxHp: store.get('mascotHuntMaxHp'),
+      versus: store.get('mascotHuntVersus'),
+      cursorFiniteHp: store.get('mascotHuntCursorFiniteHp'),
+      cursorMaxHp: store.get('mascotHuntCursorMaxHp'),
+      theme: store.get('theme'),
+    }),
+    onStart: () => { if (mascot && mascot.setHuntSuspended) mascot.setHuntSuspended(true); },
+    onEnd: (finalActors) => {
+      if (mascot && mascot.restoreFromHunt) mascot.restoreFromHunt(finalActors);
+      if (mascot && mascot.setHuntSuspended) mascot.setHuntSuspended(false);
+      rebuildMenu();
+    },
+  });
+  hookEventsFile = path.join(app.getPath('userData'), 'claude-hook-events.jsonl');
+  convoWatcher = createConversationWatcher({
+    hookEventsFile,
+    onEvent: (evt) => {
+      if (!mascot || !store.get('mascotConvoNotify') || (hunt && hunt.isActive())) return;
+      const activeSessionIds = convoWatcher.getActiveSessions().map((s) => s.sessionId);
+      if (mascot.sayForConversation) {
+        mascot.sayForConversation({ sessionId: evt.sessionId, text: evt.text, cwd: evt.cwd, activeSessionIds });
+      }
+    },
+  });
+  convoWatcher.setEnabled(!!store.get('mascotConvoNotify'));
+  convoWatcher.start();
   applyMode();
   // Ganchos de desenvolvimento, para testes automatizados da interface.
   if (process.argv.includes('--dev-hooks')) global.__widget = { mascot: () => mascot, widgets, applyPref, callMascot, mascotMenu: () => buildMascotMenu() };
@@ -453,6 +531,24 @@ app.whenReady().then(() => {
     if (name === 'center') widgets.resetPositions();
     if (name === 'refresh') refresh({ manual: true });
     if (name === 'open-log') shell.openPath(diag.file);
+    if (name === 'renew-token') {
+      tokenRefresher.refresh({ allowPaid: store.get('autoRenewPaid'), force: true }).then((r) => {
+        rebuildMenu();
+        if (r.ok) refresh({ manual: true });
+      });
+    }
+    if (name === 'toggle-hunt') toggleHunt();
+    if (name === 'follow-main' && mascot && mascot.setFollowPreset) mascot.setFollowPreset('main');
+    if (name === 'follow-all' && mascot && mascot.setFollowPreset) mascot.setFollowPreset('all');
+    if (name === 'toggle-hooks') {
+      try {
+        if (areClaudeHooksInstalled(undefined, hookEventsFile)) uninstallClaudeHooks(undefined, hookEventsFile);
+        else installClaudeHooks(undefined, hookEventsFile);
+      } catch (err) {
+        diag.write('error', 'hooks do Claude Code', { detail: String(err && err.message || err) });
+      }
+      rebuildMenu();
+    }
   });
   ipcMain.on('settings:display', (e, id, enabled) => { if (fromSettings(e)) widgets.setEnabled(id, !!enabled); });
   ipcMain.on('refresh', () => refresh({ manual: true }));
@@ -462,15 +558,19 @@ app.whenReady().then(() => {
   });
   ipcMain.on('content-height', (e, h) => { if (mascot && mascot.isBalloon(e.sender)) mascot.setBalloonHeight(h); });
   ipcMain.on('balloon-hover', (e, inside) => { if (mascot && mascot.isBalloon(e.sender)) mascot.balloonHover(!!inside); });
-  // Janela do mascote
+  // Janela(s) do mascote
   const fromMascot = (e) => mascot && mascot.isMascot(e.sender);
   ipcMain.on('mascot:ready', (e) => { if (fromMascot(e)) mascot.update(payload); });
-  ipcMain.on('mascot:ignore', (e, ignore) => { if (fromMascot(e)) mascot.setIgnore(ignore); });
-  ipcMain.on('mascot:drag-start', (e) => { if (fromMascot(e)) mascot.dragStart(); });
-  ipcMain.on('mascot:drag-move', (e, dx, dy) => { if (fromMascot(e)) mascot.dragMove(dx, dy); });
-  ipcMain.on('mascot:drag-end', (e) => { if (fromMascot(e)) mascot.dragEnd(); });
-  ipcMain.on('mascot:click', (e) => { if (fromMascot(e)) mascot.click(); });
-  ipcMain.on('mascot:menu', (e) => { if (fromMascot(e)) mascot.menu(); });
+  ipcMain.on('mascot:ignore', (e, ignore) => { if (fromMascot(e)) mascot.setIgnore(ignore, e.sender); });
+  ipcMain.on('mascot:mouse-down', (e) => { if (fromMascot(e) && mascot.mouseDown) mascot.mouseDown(e.sender); });
+  ipcMain.on('mascot:mouse-up', (e) => { if (fromMascot(e) && mascot.mouseUp) mascot.mouseUp(e.sender); });
+  ipcMain.on('mascot:drag-start', (e) => { if (fromMascot(e)) mascot.dragStart(e.sender); });
+  ipcMain.on('mascot:drag-move', (e, dx, dy) => { if (fromMascot(e)) mascot.dragMove(dx, dy, e.sender); });
+  ipcMain.on('mascot:drag-end', (e) => { if (fromMascot(e)) mascot.dragEnd(e.sender); });
+  ipcMain.on('mascot:click', (e) => { if (fromMascot(e)) mascot.click(e.sender); });
+  ipcMain.on('mascot:middle-click', (e) => { if (fromMascot(e) && mascot.toggleFollowMouse) mascot.toggleFollowMouse(e.sender); });
+  ipcMain.on('mascot:menu', (e) => { if (fromMascot(e)) mascot.menu(e.sender); });
+  ipcMain.on('mascot:speech-click', (e) => { if (fromMascot(e) && mascot.speechClick) mascot.speechClick(e.sender); });
   ipcMain.on('drag-start', (e) => widgets.dragStart(e.sender));
   ipcMain.on('drag-move', (e, dy) => widgets.dragMove(e.sender, dy));
   ipcMain.on('tab-height', (e, h) => { if (widgets.bySender(e.sender)) widgets.setTabHeight(h); });
@@ -487,10 +587,18 @@ app.whenReady().then(() => {
   rebuildMenu();
 
   globalShortcut.register(SHORTCUT, toggleVisible);
-  // Ao voltar da suspensão ou desbloquear, consulta logo e esquece o backoff antigo.
+  // Ao voltar da suspensão ou desbloquear, recria as janelas dos mascotes após o DWM estabilizar e consulta logo.
+  let recoverTimer = null;
+  const recoverMascot = () => {
+    if (!mascot || !mascot.recoverFromLock) return;
+    clearTimeout(recoverTimer);
+    recoverTimer = setTimeout(() => {
+      if (mascot && mascot.recoverFromLock) mascot.recoverFromLock();
+    }, 450);
+  };
   powerMonitor.on('suspend', () => diag.write('power', 'suspensão'));
-  powerMonitor.on('resume', () => { diag.write('power', 'voltou da suspensão'); backoffSec = 0; setTimeout(refresh, 3000); });
-  powerMonitor.on('unlock-screen', () => { if (payload.state !== 'ok') backoffSec = 0; setTimeout(refresh, 2000); });
+  powerMonitor.on('resume', () => { diag.write('power', 'voltou da suspensão'); backoffSec = 0; recoverMascot(); setTimeout(refresh, 3000); });
+  powerMonitor.on('unlock-screen', () => { diag.write('power', 'tela desbloqueada'); recoverMascot(); if (payload.state !== 'ok') backoffSec = 0; setTimeout(refresh, 2000); });
 
   // Primeira execução da versão instalada: já inicia com o Windows (dá para desligar no menu).
   if (app.isPackaged && !store.get('autostartInit')) {
@@ -505,6 +613,8 @@ app.whenReady().then(() => {
 });
 
 app.on('will-quit', () => {
+  if (hunt && hunt.isActive()) hunt.stop();
+  if (convoWatcher) convoWatcher.stop();
   if (mascot) mascot.destroy(); // grava a posição
   globalShortcut.unregisterAll();
   if (store) store.flush();

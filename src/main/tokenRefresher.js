@@ -1,24 +1,47 @@
-// Renova o token expirado pedindo ao próprio Claude Code (CLI oficial), escondido e pontual.
-// O widget nunca fala com o endpoint de OAuth nem escreve no arquivo de credenciais.
-//
+// Renova o token expirado:
+// Degrau 0: OAuth direto (refresh_token) — instantâneo, sem custo, sem abrir CLI.
 // Degrau 1: `claude auth status` — comando curto, sem requisição ao modelo. Pode renovar de graça.
-// Degrau 2: `claude -p ok --model haiku` — requisição mínima (gasta um pouco de uso). Só roda se o
-//           degrau 1 não renovou, o usuário permitir e não houver outro Claude Code aberto.
+// Degrau 2: `claude -p ok --model haiku` — requisição mínima (gasta um pouco de uso). Só roda se
+//           os degraus anteriores não renovaram e o usuário permitir.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const { readCredentials, writeCredentials, readExpiry: defaultReadExpiry, defaultFetch } = require('./usageProvider');
 
-const COOLDOWN_MS = 10 * 60 * 1000; // depois de uma falha, só tenta de novo em 10 min
+const COOLDOWN_MS = 2 * 60 * 1000; // depois de uma falha, tenta de novo em 2 min
+const OAUTH_TOKEN_URL = 'https://console.anthropic.com/v1/oauth/token';
+const OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
+const OAUTH_TIMEOUT_MS = 15000;
 const FREE_ARGS = ['auth', 'status'];
 const PAID_ARGS = ['-p', 'ok', '--model', 'haiku', '--no-session-persistence', '--output-format', 'json', '--strict-mcp-config'];
+
+function isFile(p) {
+  try {
+    return !!p && fs.existsSync(p) && fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
 
 function findClaudeExe() {
   const candidates = [
     path.join(os.homedir(), '.local', 'bin', 'claude.exe'),
-    path.join(process.env.APPDATA || '', 'npm', 'claude.cmd'),
+    process.env.APPDATA ? path.join(process.env.APPDATA, 'npm', 'claude.cmd') : null,
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'claude', 'claude.exe') : null,
   ];
-  return candidates.find((p) => p && fs.existsSync(p)) || null;
+  const direct = candidates.find(isFile);
+  if (direct) return direct;
+
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const names = process.platform === 'win32' ? ['claude.exe', 'claude.cmd', 'claude'] : ['claude'];
+  for (const dir of pathDirs) {
+    for (const name of names) {
+      const full = path.join(dir, name);
+      if (isFile(full)) return full;
+    }
+  }
+  return null;
 }
 
 function runHidden(exe, args, timeoutMs) {
@@ -40,9 +63,57 @@ function countClaudeCli() {
   });
 }
 
-// deps injetáveis para teste: { findExe, run, countCli, readExpiry, now, log }
+async function refreshOAuth(d) {
+  const creds = d.readCreds();
+  const oauth = creds && creds.claudeAiOauth;
+  if (!oauth || !oauth.refreshToken || typeof d.fetchImpl !== 'function') return false;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), OAUTH_TIMEOUT_MS);
+  try {
+    const res = await d.fetchImpl(OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        grant_type: 'refresh_token',
+        refresh_token: oauth.refreshToken,
+        client_id: OAUTH_CLIENT_ID,
+      }),
+      signal: ctrl.signal,
+    });
+    if (!res || !res.ok) return false;
+    const data = typeof res.json === 'function' ? await res.json() : JSON.parse(await res.text());
+    if (!data || !data.access_token) return false;
+
+    const nextOauth = {
+      ...oauth,
+      accessToken: data.access_token,
+      expiresAt: d.now() + (typeof data.expires_in === 'number' ? data.expires_in : 28800) * 1000,
+    };
+    if (data.refresh_token) nextOauth.refreshToken = data.refresh_token;
+    d.writeCreds({ ...creds, claudeAiOauth: nextOauth });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// deps injetáveis para teste: { findExe, run, countCli, readExpiry, readCreds, writeCreds, fetchImpl, now, log }
 function createTokenRefresher(deps) {
-  const d = { findExe: findClaudeExe, run: runHidden, countCli: countClaudeCli, now: Date.now, log: () => {}, ...deps };
+  const d = {
+    findExe: findClaudeExe,
+    run: runHidden,
+    countCli: countClaudeCli,
+    readExpiry: defaultReadExpiry,
+    readCreds: readCredentials,
+    writeCreds: writeCredentials,
+    fetchImpl: defaultFetch(),
+    now: Date.now,
+    log: () => {},
+    ...deps,
+  };
   let running = null;
   let lastFailAt = 0;
 
@@ -51,29 +122,48 @@ function createTokenRefresher(deps) {
     return exp != null && exp > d.now();
   };
 
-  async function attempt(allowPaid) {
-    if (isFresh()) return { ok: true, tier: 'none' };
+  const snapshot = () => {
+    const creds = d.readCreds();
+    const oauth = creds && creds.claudeAiOauth;
+    return {
+      expiry: d.readExpiry(),
+      token: oauth && oauth.accessToken ? oauth.accessToken : null,
+    };
+  };
+
+  const hasRenewed = (before, force) => {
+    if (!isFresh()) return false;
+    if (!force) return true;
+    const after = snapshot();
+    return (after.token && after.token !== before.token) || (after.expiry != null && after.expiry !== before.expiry);
+  };
+
+  async function attempt(allowPaid, force) {
+    if (!force && isFresh()) return { ok: true, tier: 'none' };
+
+    if (await refreshOAuth(d)) return { ok: true, tier: 'oauth' };
+
     const exe = d.findExe();
     if (!exe) return { ok: false, reason: 'no-cli' };
 
+    const beforeFree = snapshot();
     await d.run(exe, FREE_ARGS, 30000);
-    if (isFresh()) return { ok: true, tier: 'free' };
+    if (hasRenewed(beforeFree, force)) return { ok: true, tier: 'free' };
 
     if (!allowPaid) return { ok: false, reason: 'paid-disabled' };
-    // Outro Claude Code aberto renova sozinho no próximo uso: não abre um segundo.
-    if ((await d.countCli()) > 0) return { ok: false, reason: 'cli-open' };
 
+    const beforePaid = snapshot();
     await d.run(exe, PAID_ARGS, 90000);
-    if (isFresh()) return { ok: true, tier: 'paid' };
+    if (hasRenewed(beforePaid, force)) return { ok: true, tier: 'paid' };
     return { ok: false, reason: 'not-renewed' };
   }
 
   return {
-    // Uma tentativa por vez; após falha, espera o cooldown (o observador do arquivo cobre o resto).
-    refresh({ allowPaid = false } = {}) {
+    // Uma tentativa por vez; após falha, espera o cooldown (force ignora cooldown e isFresh).
+    refresh({ allowPaid = false, force = false } = {}) {
       if (running) return running;
-      if (lastFailAt && d.now() - lastFailAt < COOLDOWN_MS) return Promise.resolve({ ok: false, reason: 'cooldown' });
-      running = attempt(allowPaid)
+      if (!force && lastFailAt && d.now() - lastFailAt < COOLDOWN_MS) return Promise.resolve({ ok: false, reason: 'cooldown' });
+      running = attempt(allowPaid, force)
         .catch(() => ({ ok: false, reason: 'error' }))
         .then((r) => {
           running = null;
@@ -87,4 +177,4 @@ function createTokenRefresher(deps) {
   };
 }
 
-module.exports = { createTokenRefresher, COOLDOWN_MS, FREE_ARGS, PAID_ARGS };
+module.exports = { createTokenRefresher, findClaudeExe, COOLDOWN_MS, FREE_ARGS, PAID_ARGS, OAUTH_TOKEN_URL, OAUTH_CLIENT_ID };

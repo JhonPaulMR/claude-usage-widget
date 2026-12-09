@@ -186,3 +186,173 @@ test('balloonPosition: acima do mascote, abaixo se não couber, sempre dentro da
   // no canto esquerdo: o painel começa na margem
   assert.equal(m.balloonPosition({ x: 0, y: 980, width: 64, height: 60 }, content, win, area).x, 8 - 72);
 });
+
+test('stepWalk: respeita halfW customizado para mascotes menores', () => {
+  const r = m.stepWalk({ cx: 1920 - 20, dir: 1, left: 100, halfW: 16, stopAtEdge: true }, 0.1, A, [A]);
+  assert.equal(r.type, 'done');
+  assert.equal(r.cx, 1920 - 16);
+});
+
+test('SHAKE_CONFUSE_MS é 6000 ms', () => {
+  assert.equal(m.SHAKE_CONFUSE_MS, 6000);
+});
+
+test('createShakeDetector: detecta chacoalhão rápido horizontal e vertical', () => {
+  const det = m.createShakeDetector({ windowMs: 650, minReversals: 4, minSpanPx: 35 });
+  const t = 1000;
+  // Horizontal: L -> R -> L -> R -> L -> R
+  assert.equal(det.record(100, 200, t), false);
+  assert.equal(det.record(160, 202, t + 60), false);
+  assert.equal(det.record(100, 198, t + 120), false);
+  assert.equal(det.record(160, 201, t + 180), false);
+  assert.equal(det.record(100, 199, t + 240), false);
+  assert.equal(det.record(160, 200, t + 300), true);
+
+  // reset limpa o histórico
+  det.reset();
+  assert.equal(det.record(100, 200, t + 350), false);
+
+  // Vertical: cima -> baixo repetido
+  const vdet = m.createShakeDetector({ windowMs: 650, minReversals: 4, minSpanPx: 35 });
+  assert.equal(vdet.record(300, 100, t), false);
+  assert.equal(vdet.record(301, 150, t + 50), false);
+  assert.equal(vdet.record(299, 100, t + 100), false);
+  assert.equal(vdet.record(300, 150, t + 150), false);
+  assert.equal(vdet.record(300, 100, t + 200), false);
+  assert.equal(vdet.record(300, 150, t + 250), true);
+});
+
+test('createShakeDetector: ignora arrasto suave, micro-tremor, amplitude pequena e fora da janela', () => {
+  const det = m.createShakeDetector({ windowMs: 650, minReversals: 4, minSpanPx: 35 });
+  const t = 2000;
+  // Arrasto contínuo para a direita com pequenas oscilações de 2px
+  const smooth = [[100, 100], [140, 100], [138, 101], [180, 100], [178, 99], [220, 100], [219, 100], [260, 100]];
+  for (let i = 0; i < smooth.length; i++) {
+    assert.equal(det.record(smooth[i][0], smooth[i][1], t + i * 40), false);
+  }
+
+  // Chacoalhão com amplitude menor que minSpanPx (20px < 35px)
+  det.reset();
+  for (let i = 0; i < 8; i++) {
+    assert.equal(det.record(100 + (i % 2 === 0 ? 0 : 20), 100, t + i * 40), false);
+  }
+
+  // Inversões lentas demais (expiram da janela de 650ms)
+  det.reset();
+  for (let i = 0; i < 8; i++) {
+    assert.equal(det.record(100 + (i % 2 === 0 ? 0 : 60), 100, t + i * 300), false);
+  }
+
+  // Entradas inválidas não quebram
+  assert.equal(det.record(NaN, 100, t), false);
+});
+
+test('computeSafeMaxChildren: calcula limite por CPU/RAM e reduz quando avgTickMs > 28', () => {
+  const GB = 1024 ** 3;
+  assert.equal(m.computeSafeMaxChildren({ cpuCount: 2, totalMemBytes: 4 * GB }), 2);
+  assert.equal(m.computeSafeMaxChildren({ cpuCount: 4, totalMemBytes: 8 * GB }), 5);
+  assert.equal(m.computeSafeMaxChildren({ cpuCount: 8, totalMemBytes: 16 * GB }), 8);
+  assert.equal(m.computeSafeMaxChildren({ cpuCount: 16, totalMemBytes: 32 * GB }), 10);
+  // Sem redução até 28ms
+  assert.equal(m.computeSafeMaxChildren({ cpuCount: 8, totalMemBytes: 16 * GB, avgTickMs: 28 }), 8);
+  // Com lag (> 28ms), reduz dinamicamente
+  const throttled = m.computeSafeMaxChildren({ cpuCount: 8, totalMemBytes: 16 * GB, avgTickMs: 45 });
+  assert.ok(throttled < 8 && throttled >= 0);
+  assert.equal(m.computeSafeMaxChildren({ cpuCount: 4, totalMemBytes: 8 * GB, avgTickMs: 120 }), 0);
+  // Sem parâmetros usa fallback válido entre 2 e 10
+  const def = m.computeSafeMaxChildren();
+  assert.ok(def >= 2 && def <= 10);
+});
+
+test('routeConversationSpeech: roteia 1 sessão para main e múltiplas sessões 1-para-1 com filhos', () => {
+  // Sessão única -> sempre main
+  const r1 = m.routeConversationSpeech('s1', ['s1'], ['child-1', 'child-2'], { old: 'child-1' });
+  assert.equal(r1.targetId, 'main');
+  assert.deepEqual(r1.map, { s1: 'main' });
+
+  // Múltiplas sessões: primária fica no main, extras pegam filhos disponíveis
+  const r2 = m.routeConversationSpeech('s2', ['s1', 's2'], ['child-1', 'child-2'], r1.map);
+  assert.equal(r2.targetId, 'child-1');
+  assert.deepEqual(r2.map, { s1: 'main', s2: 'child-1' });
+
+  // Terceira sessão pega o próximo filho livre, mantendo s2 no child-1 (pegajoso)
+  const prevFrozen = Object.freeze({ ...r2.map });
+  const r3 = m.routeConversationSpeech('s3', ['s1', 's2', 's3'], ['child-1', 'child-2'], prevFrozen);
+  assert.equal(r3.targetId, 'child-2');
+  assert.deepEqual(r3.map, { s1: 'main', s2: 'child-1', s3: 'child-2' });
+
+  // Sessão primária falando durante múltiplas sessões continua no main
+  const rMain = m.routeConversationSpeech('s1', ['s1', 's2', 's3'], ['child-1', 'child-2'], r3.map);
+  assert.equal(rMain.targetId, 'main');
+
+  // Sessão s2 encerrou: limpa s2, s3 mantém child-2 e s4 reutiliza child-1
+  const r4 = m.routeConversationSpeech('s4', ['s1', 's3', 's4'], ['child-1', 'child-2'], r3.map);
+  assert.equal(r4.targetId, 'child-1');
+  assert.deepEqual(r4.map, { s1: 'main', s3: 'child-2', s4: 'child-1' });
+
+  // Sem filhos disponíveis: cai para main
+  const rNoChild = m.routeConversationSpeech('s2', ['s1', 's2'], [], {});
+  assert.equal(rNoChild.targetId, 'main');
+
+  // Mais sessões que filhos: excedente cai para main
+  const rOverflow = m.routeConversationSpeech('s3', ['s1', 's2', 's3'], ['child-1'], { s1: 'main', s2: 'child-1' });
+  assert.equal(rOverflow.targetId, 'main');
+});
+
+test('resolveMascotCollisions: separa mascotes sobrepostos respeitando bordas e ignorando drag/air', () => {
+  const d = { id: 1, bounds: { x: 0, y: 0, width: 1000, height: 800 }, workArea: { x: 0, y: 0, width: 1000, height: 760 } };
+  // Dois mascotes no mesmo cx -> empurra para lados opostos
+  const r1 = m.resolveMascotCollisions([
+    { id: 'main', cx: 400, foot: 760, scale: 1, mode: 'idle', cur: d },
+    { id: 'child-1', cx: 400, foot: 760, scale: 1, mode: 'idle', cur: d },
+  ], 0.05);
+  assert.equal(r1.hasOverlap, true);
+  assert.ok(r1.positions.main < 400);
+  assert.ok(r1.positions['child-1'] > 400);
+
+  // Mascotes já distantes -> sem movimento
+  const r2 = m.resolveMascotCollisions([
+    { id: 'main', cx: 200, foot: 760, scale: 1, mode: 'idle', cur: d },
+    { id: 'child-1', cx: 320, foot: 760, scale: 1, mode: 'idle', cur: d },
+  ], 0.05);
+  assert.equal(r2.hasOverlap, false);
+  assert.deepEqual(r2.movedIds, []);
+
+  // Mascote em drag é ignorado
+  const r3 = m.resolveMascotCollisions([
+    { id: 'main', cx: 400, foot: 760, scale: 1, mode: 'drag', cur: d },
+    { id: 'child-1', cx: 400, foot: 760, scale: 1, mode: 'idle', cur: d },
+  ], 0.05);
+  assert.equal(r3.hasOverlap, false);
+
+  // Encostado na borda esquerda: empurra apenas o outro para a direita
+  const r4 = m.resolveMascotCollisions([
+    { id: 'main', cx: 32, foot: 760, scale: 1, mode: 'idle', cur: d },
+    { id: 'child-1', cx: 40, foot: 760, scale: 1, mode: 'idle', cur: d },
+  ], 0.05);
+  assert.equal(r4.positions.main, 32);
+  assert.ok(r4.positions['child-1'] > 40);
+});
+
+test('planGoToFormation: posiciona vários mascotes lado a lado sem sobrepor nem cruzar', () => {
+  const d = { id: 1, bounds: { x: 0, y: 0, width: 1000, height: 800 }, workArea: { x: 0, y: 0, width: 1000, height: 760 } };
+  const slots = m.planGoToFormation([
+    { id: 'child-1', cx: 700, scale: 0.75 },
+    { id: 'main', cx: 200, scale: 1 },
+    { id: 'child-2', cx: 450, scale: 0.75 },
+  ], 500, d);
+  assert.equal(slots.length, 3);
+  // Preserva ordem esquerda -> direita (main, child-2, child-1)
+  assert.deepEqual(slots.map((s) => s.id), ['main', 'child-2', 'child-1']);
+  // Distância entre vizinhos >= soma dos meios-larguras + folga
+  assert.ok(slots[1].slotX - slots[0].slotX >= m.HALF_W * 1 + m.HALF_W * 0.75 + 8 - 1);
+  assert.ok(slots[2].slotX - slots[1].slotX >= m.HALF_W * 0.75 + m.HALF_W * 0.75 + 8 - 1);
+
+  // Perto da borda direita: toda a formação fica dentro do monitor
+  const edgeSlots = m.planGoToFormation([
+    { id: 'main', cx: 100, scale: 1 },
+    { id: 'child-1', cx: 200, scale: 1 },
+  ], 995, d);
+  assert.ok(edgeSlots[1].slotX <= 1000 - m.HALF_W);
+  assert.ok(edgeSlots[1].slotX - edgeSlots[0].slotX >= m.HALF_W * 2 + 8 - 1);
+});

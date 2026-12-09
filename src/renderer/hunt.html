@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'" />
+  <title>Modo de Caça ao Claude</title>
+  <link rel="stylesheet" href="hunt.css" />
+</head>
+<body data-theme="dark">
+  <canvas id="stage"></canvas>
+
+  <header class="hud" id="hud">
+    <div class="hud-weapons" id="weapons">
+      <button type="button" class="weapon-btn active" data-weapon="whip" title="Chicote (1)">
+        <span class="w-key">1</span>
+        <span class="w-name">Chicote</span>
+      </button>
+      <button type="button" class="weapon-btn" data-weapon="gun" title="Pistola (2)">
+        <span class="w-key">2</span>
+        <span class="w-name">Pistola</span>
+      </button>
+      <button type="button" class="weapon-btn" data-weapon="knife" title="Faca (3)">
+        <span class="w-key">3</span>
+        <span class="w-name">Faca</span>
+      </button>
+      <button type="button" class="weapon-btn" data-weapon="hammer" title="Martelo (4)">
+        <span class="w-key">4</span>
+        <span class="w-name">Martelo</span>
+      </button>
+    </div>
+    <div class="hud-sep"></div>
+    <div class="hud-status" id="hudStatus">Caça Livre</div>
+    <div class="hud-sep"></div>
+    <button type="button" class="exit-btn" id="exitBtn" title="Sair (Esc)">
+      <span class="w-key">Esc</span>
+      <span>Sair</span>
+    </button>
+  </header>
+
+  <div class="victory-overlay" id="victoryOverlay" hidden>
+    <div class="victory-card">
+      <div class="victory-badge" id="victoryBadge">VITÓRIA</div>
+      <h1 class="victory-title" id="victoryTitle">Caçada concluída!</h1>
+      <p class="victory-sub" id="victorySub">Todos os mascotes foram nocauteados. Restaurando modo normal...</p>
+    </div>
+  </div>
+
+  <script src="../shared/mascotSprites.js"></script>
+  <script src="../shared/soundFx.js"></script>
+  <script src="hunt.js"></script>
+</body>
+</html>

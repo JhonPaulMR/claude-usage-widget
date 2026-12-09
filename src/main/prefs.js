@@ -8,13 +8,16 @@ const CHART_RANGES = { '1h': HOUR, '5h': 5 * HOUR, '24h': 24 * HOUR, '7d': 168 *
 
 // Atalhos oferecidos para chamar o mascote até o mouse ('none' desliga).
 const CALL_KEYS = ['Control+Alt+M', 'Control+Shift+M', 'Control+Alt+Space', 'F8', 'none'];
+// Atalhos oferecidos para iniciar/parar o Modo de Caça ('none' desliga).
+const HUNT_KEYS = ['Control+Alt+H', 'Control+Shift+H', 'Control+Alt+J', 'F9', 'none'];
 
 const bool = (v) => (typeof v === 'boolean' ? v : undefined);
 const oneOf = (list) => (v) => (list.includes(v) ? v : undefined);
-const percent = (v) => {
+const intRange = (min, max) => (v) => {
   const n = Math.round(Number(v));
-  return Number.isFinite(n) && n >= 1 && n <= 99 ? n : undefined;
+  return Number.isFinite(n) && n >= min && n <= max ? n : undefined;
 };
+const percent = intRange(1, 99);
 
 const RULES = {
   intervalSec: oneOf(INTERVALS),
@@ -43,6 +46,17 @@ const RULES = {
   mascotBar: bool,
   mascotEmote: oneOf(['auto', 'neutro', 'feliz', 'cansado', 'preocupado', 'confuso', 'morto']),
   mascotCallKey: oneOf(CALL_KEYS),
+  mascotCount: intRange(0, 20),
+  mascotChildScale: intRange(50, 100),
+  mascotBalloonSec: intRange(3, 60),
+  mascotHuntKey: oneOf(HUNT_KEYS),
+  mascotHuntFiniteHp: bool,
+  mascotHuntMaxHp: intRange(10, 500),
+  mascotHuntVersus: bool,
+  mascotHuntCursorFiniteHp: bool,
+  mascotHuntCursorMaxHp: intRange(10, 500),
+  mascotConvoNotify: bool,
+  mascotConvoTarget: oneOf(['code', 'desktop']),
 };
 
 // Devolve { ok, value }. ok=false: chave desconhecida ou valor inválido.
@@ -78,4 +92,4 @@ function alertThresholds(get) {
   return [...new Set(list.filter((n) => Number.isFinite(n)))];
 }
 
-module.exports = { CALL_KEYS, INTERVALS, CHART_MODES, CHART_RANGES, RULES, sanitize, migrate, pick, alertThresholds };
+module.exports = { CALL_KEYS, HUNT_KEYS, INTERVALS, CHART_MODES, CHART_RANGES, RULES, sanitize, migrate, pick, alertThresholds };

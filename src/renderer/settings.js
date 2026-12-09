@@ -55,6 +55,35 @@ function apply(next) {
   document.getElementById('callKeyHint').textContent = state.callKeyFailed
     ? 'Outro programa já usa esse atalho. Escolha outro.'
     : 'Ele vai andando até onde o mouse aponta (só no modo passeio).';
+  const huntHint = document.getElementById('huntKeyHint');
+  if (huntHint) {
+    huntHint.textContent = state.huntKeyFailed
+      ? 'Outro programa já usa esse atalho. Escolha outro.'
+      : 'Ativa/desativa a caçada em tela cheia (Esc também encerra).';
+  }
+  const huntBtn = document.getElementById('huntBtn');
+  if (huntBtn) {
+    huntBtn.disabled = state.prefs.mode !== 'mascot';
+    huntBtn.textContent = state.huntActive ? 'Parar caçada' : 'Iniciar caçada';
+  }
+  const countEl = document.getElementById('mascotCount');
+  const countHint = document.getElementById('mascotCountHint');
+  if (countEl && Number.isFinite(state.safeMaxChildren)) {
+    countEl.max = String(state.safeMaxChildren);
+    if (countHint) {
+      countHint.textContent = `Mascotes extras com cores aleatórias (0 = só o principal · limite seguro deste PC: ${state.safeMaxChildren}).`;
+    }
+  }
+  const hooksBtn = document.getElementById('hooksBtn');
+  const hooksHint = document.getElementById('hooksHint');
+  if (hooksBtn) {
+    hooksBtn.textContent = state.hooksInstalled ? 'Remover hooks' : 'Instalar hooks';
+  }
+  if (hooksHint) {
+    hooksHint.textContent = state.hooksInstalled
+      ? 'Hooks ativos no ~/.claude/settings.json (Stop, SubagentStop, Notification).'
+      : 'Opcional: entrega avisos instantâneos de Stop, SubagentStop e Notification.';
+  }
   document.getElementById('about').textContent = `Versão ${state.version} · ${state.shortcut} mostra ou oculta o widget`;
 }
 
